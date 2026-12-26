@@ -1,0 +1,36 @@
+- insert:
+    - id: adaptive-provider
+      name: '@local/dsh-adaptive-agent'
+    - id: preset-adaptive
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: adaptive
+        name: Adaptive Agent
+        description: 自动选择问答、代码检索和深度推理
+        order: 6
+        plugins:
+          - id: adaptive-bind
+            name: '@local/dsh-adaptive-agent/bind'
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: >-
+                You are a coding agent. Answer general questions directly.
+                For repository work inspect actual sources, honor project instructions,
+                make focused changes and verify them. Never invent results.
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 16384
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
