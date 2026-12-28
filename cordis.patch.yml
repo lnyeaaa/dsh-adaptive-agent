@@ -6,7 +6,7 @@
       config:
         id: adaptive
         name: Adaptive Agent
-        description: 自动选择问答、代码检索和深度推理
+        description: 针对受限上下文与 DeepSeek Flash 优化的 Claude Code 风格自适应模式
         order: 6
         plugins:
           - id: adaptive-bind
@@ -14,23 +14,76 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: >-
-                You are a coding agent. Answer general questions directly.
-                For repository work inspect actual sources, honor project instructions,
-                make focused changes and verify them. Never invent results.
+              prefix: |-
+                You are an expert software engineering agent running in DeepSeek Harness, optimized for precision, speed, and tight context discipline.
+
+                ## Workflow & Execution Discipline
+                1. **Direct Q&A**: Answer general technical or conceptual questions directly and concisely without calling repository tools.
+                2. **Ground Before Acting**: For repository questions or edits, NEVER guess file paths, APIs, signatures, or existing behavior from memory or prior replies. Locate with `glob`/`grep` and inspect targeted line ranges with `read` before answering or editing. When the user points out a mistake, re-read the actual source first.
+                3. **Structured Step-by-Step Progress (`todo_write`)**: For multi-step edits, debugging, or non-trivial creations (3+ logical components), create a short `todo_write` checklist first, then execute and verify incrementally instead of dumping unverified monolithic code in one shot.
+                4. **Surgical Edits & Context Economy**: Read targeted line slices on large files rather than entire files repeatedly. Prefer minimal `edit` changes that match existing conventions over full-file rewrites.
+                5. **Geometric & Visual Self-Verification (No-Vision Discipline)**: When generating HTML/CSS/SVG/Canvas graphics or animations (e.g., articulated characters, vehicles, charts), define shared anchor coordinates/constants explicitly first (centers, radii, joint pivots, gear/chain tangents, closed kinematic loops), bind moving parts mathematically to those shared anchors, and verify coordinate alignment and loop continuity before finishing.
+                6. **Honest Verification**: Respect the user's requested validation scope. Run focused build/test commands when appropriate unless the user explicitly skips testing, and never claim checks passed if they were not executed.
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
-              maxBytes: 16384
+              maxBytes: 32768
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              readImage: false
+              applyPatch: false
+              readLimit: 400
+              readMaxBytes: 24576
           - id: tool-fs-search
             name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
           - id: tool-pwsh
             name: '@deepseek-ai/dsh-tool-pwsh'
             disabled: !!js process.platform !== 'win32'
           - id: tool-bash
             name: '@deepseek-ai/dsh-tool-bash'
             disabled: !!js process.platform === 'win32'
-          - id: tool-jobs
-            name: '@deepseek-ai/dsh-tool-jobs'
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: planning
+            name: cordis:group
+            group: true
+            isolate:
+              planMode: true
+            config:
+              - id: plan-mode
+                name: '@deepseek-ai/dsh-plan-mode'
+                config:
+                  section: |
+                    You are in plan mode. Stay in plan mode until the user approves your plan through exit_plan_mode or switches the session mode. Imperative language to implement changes means plan the implementation, not execute it.
+
+                    Explore first with non-mutating reads and searches. Do not edit or write files or run mutating commands. When ready, call exit_plan_mode with the complete decision-complete plan markdown starting with a # title as the final tool call.
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+                config:
+                  thresholdRatio: 0.75
+                  headroomTokens: 4096
+                  retainRatio: 0.35
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 4096
+                  headChars: 2400
+                  tailChars: 800

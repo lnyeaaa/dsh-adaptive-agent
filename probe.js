@@ -1,7 +1,10 @@
 import {pathToFileURL} from 'node:url'
-import {hostHeaders} from './index.js'
-import {settings} from './settings.js'
 import {stream} from './transport.js'
+
+function probeHeaders(){
+  const suffix=process.env.DSH_USER_AGENT_SUFFIX
+  return {'user-agent':'deepseek-harness/0.3.0-rc.5 (+https://github.com/deepseek-ai/deepseek-harness)'+(suffix?' '+suffix:'')}
+}
 
 // Deliberately independent of conversation state. Sends one constant question.
 export async function probe(cfg,rounds=1,print=console.log){
@@ -23,7 +26,7 @@ export async function probe(cfg,rounds=1,print=console.log){
       const record={round:n+1,variant}
       try{
         let answer=''
-        for await(const chunk of stream(body,{url:cfg.url,key:cfg.key,headers:hostHeaders(),report:m=>Object.assign(record,m)}))
+        for await(const chunk of stream(body,{url:cfg.url,key:cfg.key,headers:probeHeaders(),report:m=>Object.assign(record,m)}))
           if(chunk.type==='text-delta')answer+=chunk.text
         record.exact=answer.trim()==='2'
       }catch(e){record.error=/^Model HTTP \d{3}$/.test(e.message)?e.message:'request failed'}
@@ -33,5 +36,7 @@ export async function probe(cfg,rounds=1,print=console.log){
 }
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
   if(process.argv[2]!=='--run')throw Error('Use node probe.js --run 1 to send six requests')
-  await probe(settings(),Number(process.argv[3]??1))
+  await probe({url:process.env.DSH_ADAPTIVE_URL,key:process.env.DSH_ADAPTIVE_KEY,
+    model:process.env.DSH_ADAPTIVE_MODEL||'deepseek-v4.1-flash-1017',
+    sampling:process.env.DSH_ADAPTIVE_SAMPLING!=='0',usage:process.env.DSH_ADAPTIVE_USAGE!=='0'},Number(process.argv[3]??1))
 }
