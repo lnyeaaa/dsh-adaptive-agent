@@ -1,5 +1,5 @@
-// Import exclusively from `./engine.js` (a fresh module path never cached by v0.1–v0.3)
-// so toggling the plugin in a running DSH process activates cleanly without stale ESM cache errors.
+// Import exclusively from `./core.js` so hot-toggling the plugin in a running DSH
+// process always loads the latest v0.4.2 module cleanly without stale ESM cache collisions.
 import {
   Config,
   adaptiveSessions,
@@ -12,7 +12,7 @@ import {
   setConfigReader,
   settings,
   shapeOptions,
-} from './engine.js'
+} from './core.js'
 
 export { Config, effortFor }
 export const name = 'adaptive-provider'
@@ -45,6 +45,7 @@ async function* observeAndForward(sourceStream, options, policy, cfg, log) {
       task: policy.task,
       kind: policy.kind,
       deep: policy.deep,
+      skipVerify: policy.skipVerify,
       effort: options.reasoningEffort ?? 'model-default',
       temperature: options.temperature ?? 'model-default',
       firstChunkMs,
@@ -97,22 +98,23 @@ async function warmAllModels(llm) {
 
 function formatStatus(cfg) {
   return [
-    '当前 Adaptive Agent 实时配置：',
+    '当前 Adaptive Agent (v0.4.2) 实时配置：',
     `- temperature（采样温度）: ${cfg.temperature === undefined ? '跟随所选模型默认（未写死）' : cfg.temperature}`,
+    `- codingEffort（编码目标档位）: ${cfg.codingEffort ?? '自动（保持你选的高档位或 high）'}`,
     `- contextWindow（上下文窗口）: 跟随所选模型自身声明（如 409600，不硬限）`,
-    `- autoReasoningEffort（自动切换推理档位）: ${cfg.autoReasoningEffort ? '开启（闲聊 off / 编码高档位）' : '关闭（固定使用界面所选档位）'}`,
+    `- autoReasoningEffort（闲聊自动切 off）: ${cfg.autoReasoningEffort ? '开启' : '关闭（固定使用界面所选档位）'}`,
     `- stripChatTools（闲聊剥离工具加速）: ${cfg.stripChatTools ? '开启' : '关闭'}`,
+    `- guardSkipVerify（拦截无头浏览器截图与 CUA 死循环）: ${cfg.guardSkipVerify ? '开启' : '关闭'}`,
     `- maxChars（字符数强制裁剪）: ${cfg.maxChars > 0 ? cfg.maxChars : '关闭（0，不主动截断）'}`,
-    `- chatMaxTokens（闲聊输出上限）: ${cfg.chatMaxTokens > 0 ? cfg.chatMaxTokens : '跟随所选模型默认'}`,
-    `- metrics（耗时与缓存命中日志）: ${cfg.metrics ? '开启' : '关闭'}`,
     '',
     '可用命令：',
-    '  /adaptive                       查看当前配置',
-    '  /adaptive temp <0..2|default>   设置采样温度（如 /adaptive temp 0.6 或 /adaptive temp default）',
-    '  /adaptive effort <auto|manual>  开启或关闭自动推理档位切换',
-    '  /adaptive chat-tools <on|off>   开启或关闭纯闲聊剥离工具',
-    '  /adaptive max-chars <0|整数>    设置字符裁剪阈值（0 为关闭不裁剪）',
-    '  /adaptive reset                 恢复全部默认（跟随模型）',
+    '  /adaptive                                      查看当前配置',
+    '  /adaptive temp <0..2|default>                  设置采样温度（如 /adaptive temp 0.6 或 default）',
+    '  /adaptive coding-effort <auto|low|medium|high> 限制编码推理强度（防高档位思考过久）',
+    '  /adaptive effort <auto|manual>                 开启或关闭闲聊自动降档',
+    '  /adaptive chat-tools <on|off>                  开启或关闭纯闲聊剥离工具',
+    '  /adaptive max-chars <0|整数>                   设置字符裁剪阈值（0 为关闭）',
+    '  /adaptive reset                                恢复全部默认（跟随模型）',
   ].join('\n')
 }
 
@@ -134,8 +136,10 @@ async function handleAdaptiveCommand(ctx, rawInput) {
     for (const k of Object.keys(runtimeOverrides)) delete runtimeOverrides[k]
     await persistIfPossible(ctx, {
       temperature: null,
+      codingEffort: null,
       autoReasoningEffort: true,
       stripChatTools: true,
+      guardSkipVerify: true,
       maxInputChars: 0,
       chatMaxTokens: 0,
     })
@@ -154,6 +158,19 @@ async function handleAdaptiveCommand(ctx, rawInput) {
     runtimeOverrides.temperature = val
     await persistIfPossible(ctx, { temperature: val })
     return { kind: 'success', text: `已将 temperature 设为 ${val}。\n\n` + formatStatus(getEffectiveConfig()) }
+  }
+  if (sub === 'coding-effort' || sub === 'codingeffort') {
+    if (!arg || ['auto', 'default', 'null'].includes(arg)) {
+      runtimeOverrides.codingEffort = null
+      await persistIfPossible(ctx, { codingEffort: null })
+      return { kind: 'success', text: '已将编码档位恢复为自动跟随所选高档位。\n\n' + formatStatus(getEffectiveConfig()) }
+    }
+    if (!['low', 'medium', 'high', 'xhigh', 'max'].includes(arg)) {
+      return { kind: 'error', text: '用法：`/adaptive coding-effort <auto|low|medium|high|xhigh|max>`' }
+    }
+    runtimeOverrides.codingEffort = arg
+    await persistIfPossible(ctx, { codingEffort: arg })
+    return { kind: 'success', text: `已将编码推理档位设为 ${arg}。\n\n` + formatStatus(getEffectiveConfig()) }
   }
   if (sub === 'effort') {
     if (!['auto', 'on', 'manual', 'off'].includes(arg ?? '')) {
@@ -203,8 +220,8 @@ export function apply(ctx, pluginConfig = {}) {
     offCommand?.()
     offCommand = commandsSvc.register({
       name: 'adaptive',
-      description: '查看或实时修改 Adaptive Agent 参数（温度、自动档位、闲聊剥离、字符裁剪）',
-      input: { hint: '[temp 0.6|default] [effort auto|manual] [chat-tools on|off] [max-chars 0]' },
+      description: '查看或实时修改 Adaptive Agent 参数（温度、编码档位、自动降档、闲聊剥离、字符裁剪）',
+      input: { hint: '[temp 0.6|default] [coding-effort medium|high|auto] [effort auto|manual]' },
       handler: invocation => handleAdaptiveCommand(ctx, invocation.rawInput ?? ''),
     })
   }

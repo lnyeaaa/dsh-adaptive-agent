@@ -1,5 +1,5 @@
-// Import exclusively from `./engine.js` so hot-reloading over v0.2/v0.3 inside a
-// running DSH process never collides with Node's stale ESM cache of `./route.js`.
+// Import exclusively from `./core.js` so hot-reloading inside a running DSH process
+// never collides with Node's stale ESM cache of older modules.
 import {
   adaptiveSessions,
   classifyRequest,
@@ -9,7 +9,7 @@ import {
   modelInfoCache,
   provider,
   selectedRoute,
-} from './engine.js'
+} from './core.js'
 
 export function apply(ctx) {
   const agentStates = new WeakMap()
@@ -88,7 +88,7 @@ export function apply(ctx) {
     syncBaseline(st, current)
 
     const cfg = getEffectiveConfig()
-    if (!cfg.autoReasoningEffort) return
+    if (!cfg.autoReasoningEffort && !cfg.codingEffort) return
 
     const modelInfo = modelInfoCache.get(modelCacheKey(current.provider, current.model))
     if (!modelInfo) {
@@ -98,7 +98,12 @@ export function apply(ctx) {
 
     const messages = deriveHistory(agent, message ? [message] : [])
     const policy = classifyRequest({ messages })
-    const desiredEffort = effortFor(modelInfo, policy, st.baselineEffort)
+    const desiredEffort = cfg.autoReasoningEffort
+      ? effortFor(modelInfo, policy, st.baselineEffort, cfg.codingEffort)
+      : (policy.deep && cfg.codingEffort
+          ? effortFor(modelInfo, policy, st.baselineEffort, cfg.codingEffort)
+          : st.baselineEffort)
+
     if (desiredEffort !== undefined && desiredEffort !== current.reasoningEffort) {
       st.autoAppliedEffort = desiredEffort
       agent.model.select({
@@ -140,7 +145,7 @@ export function apply(ctx) {
     const policy = classifyRequest({ messages: deriveHistory(agent) })
     if (!policy.deep) return
     const st = stateFor(agent)
-    const desiredEffort = effortFor(modelInfo, policy, st.baselineEffort)
+    const desiredEffort = effortFor(modelInfo, policy, st.baselineEffort, cfg.codingEffort)
     if (desiredEffort !== undefined && desiredEffort !== current.reasoningEffort) {
       st.autoAppliedEffort = desiredEffort
       agent.model.select({
