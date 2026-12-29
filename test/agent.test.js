@@ -13,18 +13,18 @@ const result = (id = '1', out = 'src/Order.java line 32') => ({
   ...msg('tool', out),
   toolCallId: id,
 })
-const tools = ['read', 'read_image', 'grep', 'edit', 'pwsh', 'todo_write'].map(name => ({
+const tools = ['read', 'grep', 'edit', 'pwsh', 'todo_write'].map(name => ({
   name,
   description: name,
   parameters: { type: 'object' },
 }))
 
-test('闲聊与通用知识问答：清空工具、剥离运行时噪音、切题隔离重型代码记录', () => {
+test('闲聊与通用知识问答：剥离工具与重型历史，且默认不强行覆盖 temperature / maxTokens', () => {
   const cfg = settings({})
   const runtimeNoise = { ...user('git status dirty secret'), source: { kind: 'runtime-context' } }
-  const { policy, forwarded } = shapeOptions({
+  const { policy, forwarded, modified } = shapeOptions({
     messages: [
-      msg('system', 'You are a coding agent...'),
+      msg('system', 'You are an elite software engineering agent...'),
       user('我们项目的订单怎么实现的？'),
       call('read', 'c1'),
       result('c1', 'public class OrderService { /* huge repo file */ }'),
@@ -37,17 +37,45 @@ test('闲聊与通用知识问答：清空工具、剥离运行时噪音、切�
 
   assert.equal(policy.kind, 'chat')
   assert.equal(policy.deep, false)
+  assert.equal(modified, true)
   assert.equal(forwarded.tools, undefined)
-  assert.equal(forwarded.temperature, 0.6)
-  assert.equal(forwarded.maxTokens, 2048)
+  // Temperature and maxTokens are NOT hardcoded when user did not configure them
+  assert.equal(forwarded.temperature, undefined)
+  assert.equal(forwarded.maxTokens, undefined)
   const serialized = JSON.stringify(forwarded.messages)
   assert.doesNotMatch(serialized, /git status dirty secret/)
   assert.doesNotMatch(serialized, /public class OrderService/)
 })
 
-test('代码与动画创建（如鹈鹕骑自行车）：开启深度推理、不误触发源码拦截、过滤视觉工具', () => {
+test('第 2 步 KV Cache 前缀稳定性：编码与项目多步工具循环中绝不改写历史或首轮用户消息', () => {
   const cfg = settings({})
-  const { policy, forwarded } = shapeOptions({
+  const sys = msg('system', 'Claude Code engineering rules')
+  const q1 = user('我们项目的订单接口调用了哪个 Service？帮我加上幂等校验')
+
+  // Step 1 (before reading code)
+  const step1Input = { messages: [sys, q1], tools }
+  const step1 = shapeOptions(step1Input, cfg)
+  assert.equal(step1.modified, false)
+  assert.equal(step1.forwarded, step1Input)
+
+  // Step 2 (after tool read completed)
+  const step2Input = {
+    messages: [sys, q1, call('read', 'r1'), result('r1', 'class OrderController {}')],
+    tools,
+  }
+  const step2 = shapeOptions(step2Input, cfg)
+  assert.equal(step2.modified, false)
+  assert.equal(step2.forwarded, step2Input)
+
+  // Prefix [sys, q1] and `tools` are 100% identical references & bytes across Step 1 and Step 2!
+  assert.deepEqual(step1.forwarded.messages[0], step2.forwarded.messages[0])
+  assert.deepEqual(step1.forwarded.messages[1], step2.forwarded.messages[1])
+  assert.deepEqual(step1.forwarded.tools, step2.forwarded.tools)
+})
+
+test('代码与动画创建（如鹈鹕骑自行车）：自动判定为深度编码任务且不阻塞输出', () => {
+  const cfg = settings({})
+  const { policy, modified } = shapeOptions({
     messages: [user('帮我用 HTML 和 SVG 画一个鹈鹕骑自行车的动画')],
     tools,
   }, cfg)
@@ -55,47 +83,15 @@ test('代码与动画创建（如鹈鹕骑自行车）：开启深度推理、�
   assert.equal(policy.kind, 'create')
   assert.equal(policy.deep, true)
   assert.equal(policy.guard, false)
-  assert.equal(forwarded.temperature, 0.6)
-  assert.ok(forwarded.tools.some(t => t.name === 'todo_write'))
-  assert.ok(!forwarded.tools.some(t => t.name === 'read_image'))
+  assert.equal(modified, false)
 })
 
-test('项目查询与代码修改：首轮轻量源码核对提示、跨轮复用已读证据、用户纠错强制重查', () => {
-  const cfg = settings({})
-  const q1 = user('我们项目的订单接口调用了哪个 Service？')
-  // Step 1 of simple repo lookup: fast dispatch (`deep=false`), grounding cue present
-  const step1 = shapeOptions({ messages: [q1], tools }, cfg)
-  assert.equal(step1.policy.kind, 'project')
-  assert.equal(step1.policy.deep, false)
-  assert.equal(step1.policy.guard, true)
-  assert.match(JSON.stringify(step1.forwarded.messages), /Adaptive 校验提示/)
-
-  // Follow-up edit after reading code: reuses chain evidence (`guard=false`), upgrades to `deep=true`
-  const afterRead = [q1, call('read', 'r1'), result('r1', 'OrderController -> OrderService'), msg('assistant', '调用了 OrderService'), user('帮我改一下这里的超时逻辑')]
-  const stepEdit = shapeOptions({ messages: afterRead, tools }, cfg)
-  assert.equal(stepEdit.policy.kind, 'edit')
-  assert.equal(stepEdit.policy.deep, true)
-  assert.equal(stepEdit.policy.guard, false)
-
-  // User correction ("不对，你再看看"): requires fresh read in current turn + deep reasoning
-  const corrected = [...afterRead, msg('assistant', '已修改'), user('不对，你再看看')]
-  const stepCorrect = classifyRequest({ messages: corrected, tools })
-  assert.equal(stepCorrect.deep, true)
-  assert.equal(stepCorrect.isCorrection, true)
-  assert.equal(stepCorrect.guard, true)
-})
-
-test('工具报错或测试失败时自动升级深度推理，且保持工具目录前缀稳定以命中 KV Cache', () => {
-  const cfg = settings({})
+test('工具报错或测试失败时自动升级深度推理', () => {
   const run = [
     user('跑一下测试'),
     call('pwsh', 'p1'),
     result('p1', 'Tests run: 3, Failures: 1, ERROR in OrderTest'),
   ]
-  const { policy, forwarded } = shapeOptions({ messages: run, tools }, cfg)
+  const policy = classifyRequest({ messages: run, tools })
   assert.equal(policy.deep, true)
-  assert.deepEqual(
-    forwarded.tools.map(t => t.name),
-    ['read', 'grep', 'edit', 'pwsh', 'todo_write'],
-  )
 })

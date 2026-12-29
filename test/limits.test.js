@@ -6,37 +6,46 @@ import { settings } from '../settings.js'
 const msg = (role, text) => ({ role, content: [{ type: 'text', text }] })
 const tools = ['read', 'grep', 'edit', 'pwsh'].map(name => ({ name, parameters: { type: 'object' } }))
 
-test('40K 默认配置与环境变量覆盖校验', () => {
+test('默认不写死任何模型参数（不硬限 40960 窗口、不强制 0.6 温度、默认不裁剪字符）', () => {
   const def = settings({})
-  assert.equal(def.window, 40960)
-  assert.equal(def.temperature, 0.6)
-  assert.equal(def.textOnly, true)
+  assert.equal(def.window, undefined)
+  assert.equal(def.temperature, undefined)
+  assert.equal(def.maxChars, 0)
+  assert.equal(def.autoReasoningEffort, true)
+  assert.equal(def.stripChatTools, true)
   assert.equal(def.metrics, true)
 
-  const upgraded = settings({
-    DSH_ADAPTIVE_WINDOW: '131072',
-    DSH_ADAPTIVE_VISION: '1',
-    DSH_ADAPTIVE_TEMPERATURE: 'off',
-    DSH_ADAPTIVE_METRICS: '0',
-  })
-  assert.equal(upgraded.window, 131072)
-  assert.equal(upgraded.textOnly, false)
-  assert.equal(upgraded.temperature, undefined)
-  assert.equal(upgraded.metrics, false)
-
-  assert.throws(() => settings({ DSH_ADAPTIVE_WINDOW: '1024' }), /DSH_ADAPTIVE_WINDOW/)
+  // Unconfigured maxChars (0) does NOT clip large tool outputs
+  const bigTool = 'HEAD_' + 'A'.repeat(50000) + '_TAIL'
+  const messages = [
+    msg('user', '排查我们项目的 OrderService.java'),
+    { role: 'assistant', content: [{ type: 'tool-call', name: 'read', arguments: '{}', id: 'call-1' }] },
+    { ...msg('tool', bigTool), toolCallId: 'call-1' },
+  ]
+  const untouched = shapeOptions({ messages, tools }, def)
+  assert.equal(untouched.modified, false)
+  assert.equal(untouched.forwarded.messages[2].content[0].text.length, bigTool.length)
 })
 
-test('40K 预算保护阀：自动折叠超长工具输出并保留完整调用配对，不中断会话', () => {
+test('当用户显式设置 maxChars / temperature 时按用户配置生效', () => {
+  const custom = settings({
+    DSH_ADAPTIVE_TEMPERATURE: '0.6',
+    DSH_ADAPTIVE_CHARS: '2400',
+    DSH_ADAPTIVE_AUTO_EFFORT: '0',
+  })
+  assert.equal(custom.temperature, 0.6)
+  assert.equal(custom.maxChars, 2400)
+  assert.equal(custom.autoReasoningEffort, false)
+
   const messages = [
     msg('user', '排查我们项目的 OrderService.java'),
     { role: 'assistant', content: [{ type: 'tool-call', name: 'read', arguments: '{}', id: 'call-1' }] },
     { ...msg('tool', 'HEAD_' + 'A'.repeat(12000) + '_TAIL'), toolCallId: 'call-1' },
   ]
-  const { forwarded } = shapeOptions({ messages, tools }, { window: 40960, maxChars: 2400 })
-  const payloadSize = JSON.stringify({ messages: forwarded.messages, tools: forwarded.tools }).length
-  assert.ok(payloadSize <= 2400, `expected payload <= 2400, got ${payloadSize}`)
-  assert.equal(forwarded.messages.at(-1).toolCallId, 'call-1')
+  const { forwarded, modified } = shapeOptions({ messages, tools }, custom)
+  assert.equal(modified, true)
+  assert.equal(forwarded.temperature, 0.6)
+  assert.ok(forwarded.messages.at(-1).content[0].text.length < 2000)
   assert.match(forwarded.messages.at(-1).content[0].text, /^HEAD_/)
   assert.match(forwarded.messages.at(-1).content[0].text, /_TAIL$/)
 })
@@ -45,9 +54,11 @@ test('离线协议构建器兼容测试', () => {
   const chatReq = buildRequest({ messages: [msg('user', '我们聊聊 Redis')], tools })
   assert.equal(chatReq.body.tools, undefined)
   assert.equal(chatReq.body.thinking.type, 'disabled')
+  assert.equal(chatReq.body.temperature, undefined)
 
-  const pelicanReq = buildRequest({ messages: [msg('user', '帮我写一个鹈鹕骑自行车动画')], tools })
+  const pelicanReq = buildRequest({ messages: [msg('user', '帮我写一个鹈鹕骑自行车动画')], tools }, { temperature: 0.6 })
   assert.equal(pelicanReq.guard, false)
   assert.equal(pelicanReq.deep, true)
   assert.equal(pelicanReq.body.reasoning_effort, 'high')
+  assert.equal(pelicanReq.body.temperature, 0.6)
 })

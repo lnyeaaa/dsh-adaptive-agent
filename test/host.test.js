@@ -2,15 +2,22 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { apply, effortFor, run } from '../index.js'
+import { apply, effortFor, interceptStream } from '../index.js'
 import { apply as bind } from '../bind.js'
-import { proxyModelId, provider, selectedRoute } from '../route.js'
+import {
+  adaptiveSessions,
+  modelCacheKey,
+  modelInfoCache,
+  proxyModelId,
+  provider,
+  runtimeOverrides,
+  selectedRoute,
+} from '../route.js'
 import { probe } from '../probe.js'
-import { classifyRequest } from '../policy.js'
 import { settings } from '../settings.js'
 
 const text = value => [{ type: 'text', text: value }]
-const tools = ['read', 'read_image', 'grep', 'edit', 'todo_write'].map(name => ({
+const tools = ['read', 'grep', 'edit', 'todo_write'].map(name => ({
   name,
   description: name,
   parameters: { type: 'object' },
@@ -48,14 +55,7 @@ test('诊断脚本六组参数，轮次交错', async t => {
   assert.ok(rows.every(r => r.status === 'stop'))
 })
 
-test('proxy model id round-trips the exact selected provider and model', () => {
-  const selected = { provider: 'internal:provider', model: 'deepseek-v4.1-flash-1017' }
-  assert.deepEqual(selectedRoute(proxyModelId(selected)), selected)
-  assert.throws(() => proxyModelId(undefined), /先在模型选择器/)
-})
-
-test('effortFor 推理档位选择：编码绝不降级到 off/low，保留用户高档位，闲聊优先切 off', () => {
-  // Model like `luckg` configured with off / medium / xhigh / max (no `low` or `high`)
+test('effortFor 推理档位选择：编码保留用户高档位且绝不降到 off/low，闲聊优先切 off', () => {
   const luckgModel = {
     reasoning: {
       efforts: [
@@ -69,160 +69,204 @@ test('effortFor 推理档位选择：编码绝不降级到 off/low，保留用�
   assert.equal(effortFor(luckgModel, { deep: false, kind: 'chat' }, 'max'), 'off')
   assert.equal(effortFor(luckgModel, { deep: true, kind: 'create' }, 'max'), 'max')
   assert.equal(effortFor(luckgModel, { deep: true, kind: 'edit' }, 'off'), 'xhigh')
-
-  // Model with low / high / max (no `off`): chat picks low, project lookup avoids `low` trap
-  const noOffModel = {
-    reasoning: {
-      efforts: [
-        { id: 'low', name: 'Low' },
-        { id: 'high', name: 'High' },
-        { id: 'max', name: 'Max' },
-      ],
-    },
-  }
-  assert.equal(effortFor(noOffModel, { deep: false, kind: 'chat' }, 'high'), 'low')
-  assert.equal(effortFor(noOffModel, { deep: false, kind: 'project' }, 'high'), 'high')
-  assert.equal(effortFor(noOffModel, { deep: true, kind: 'create' }, 'low'), 'high')
 })
 
-test('Adaptive 运行时：简单问答剥离工具并关推理；鹈鹕/编码任务满血推理+0.6温度且绝不吞正文', async () => {
-  const seen = []
-  const llm = {
-    async resolveModelInfo(p, m) {
-      assert.equal(p, 'selected-provider')
-      assert.equal(m, 'deepseek-v4.1-flash-1017')
-      return {
-        provider: p,
-        model: m,
-        id: m,
-        name: m,
-        reasoning: {
-          efforts: [
-            { id: 'off', name: 'Off' },
-            { id: 'low', name: 'Low' },
-            { id: 'high', name: 'High' },
-          ],
-        },
-      }
-    },
-    async prepareCall(config) {
-      return {
-        config,
-        stream: options => ({
-          async *[Symbol.asyncIterator]() {
-            seen.push({ config, options })
-            yield { type: 'block-start', index: 0, blockType: 'text' }
-            yield { type: 'text-delta', index: 0, text: '生成结果正文' }
-            yield { type: 'block-end', index: 0, block: { type: 'text', text: '生成结果正文' } }
-            yield { type: 'finish', reason: { kind: 'stop' } }
-          },
-        }),
-      }
-    },
-  }
-
-  const cfg = settings({ DSH_ADAPTIVE_METRICS: '0' })
-  const route = proxyModelId({ provider: 'selected-provider', model: 'deepseek-v4.1-flash-1017' })
-  const makeOptions = query => ({
-    provider,
-    model: route,
-    messages: [{ role: 'user', source: { kind: 'user' }, content: text(query) }],
-    tools,
-  })
-
-  const chatChunks = await Array.fromAsync(run(makeOptions('你好'), cfg, llm, () => {}))
-  const pelicanChunks = await Array.fromAsync(run(makeOptions('画一只骑自行车的鹈鹕 SVG 动画'), cfg, llm, () => {}))
-  const repoChunks = await Array.fromAsync(run(makeOptions('我们项目的权限校验怎么做的'), cfg, llm, () => {}))
-
-  // 1. Chat: reasoning off, 0 tools
-  assert.equal(seen[0].config.reasoningEffort, 'off')
-  assert.equal(seen[0].options.tools, undefined)
-  assert.equal(seen[0].config.temperature, 0.6)
-  assert.match(JSON.stringify(chatChunks), /生成结果正文/)
-
-  // 2. Pelican / code generation: reasoning high (never downgraded!), tools present (minus read_image)
-  assert.equal(seen[1].config.reasoningEffort, 'high')
-  assert.equal(seen[1].config.temperature, 0.6)
-  assert.ok(seen[1].options.tools.some(t => t.name === 'todo_write'))
-  assert.ok(!seen[1].options.tools.some(t => t.name === 'read_image'))
-  assert.match(JSON.stringify(pelicanChunks), /生成结果正文/)
-
-  // 3. Repo question: never swallows assistant prose even if model answered directly
-  assert.match(JSON.stringify(repoChunks), /生成结果正文/)
-})
-
-test('mode captures model selection and recovers cleanly across multi-step turns', () => {
-  const listeners = {}
-  const state = { provider: 'selected-provider', model: 'deepseek-flash', reasoningEffort: 'high' }
-  const agent = { model: { current: () => state, select: value => Object.assign(state, value) } }
-  bind({ on: (key, fn) => (listeners[key] = fn) })
-  listeners['agent/inbox/claimed']({ agent })
-  assert.equal(state.provider, provider)
-  assert.deepEqual(selectedRoute(state.model), { provider: 'selected-provider', model: 'deepseek-flash' })
-  assert.equal(state.reasoningEffort, 'high')
-
-  let proceeded = false
-  listeners['agent/pre-step']({ agent, modelSelection: state }, () => { proceeded = true })
-  assert.equal(proceeded, true)
-
-  const underlying = { provider: 'selected-provider', model: 'deepseek-flash' }
-  let resumed = false
-  listeners['agent/pre-step']({ agent, modelSelection: underlying }, () => { resumed = true })
-  assert.equal(resumed, true)
-  assert.equal(state.provider, provider)
-  assert.deepEqual(selectedRoute(state.model), { provider: 'selected-provider', model: 'deepseek-flash' })
-})
-
-test('an explicit request to skip tests suppresses the post-write verification nudge', () => {
-  const options = {
-    messages: [
-      { role: 'user', source: { kind: 'user' }, content: text('修改 Order.java，不需要任何测试。') },
-      { role: 'assistant', content: [{ type: 'tool-call', id: 'edit-1', name: 'edit', arguments: '{}' }] },
-      { role: 'tool', toolCallId: 'edit-1', content: text('edited file') },
-    ],
-  }
-  assert.equal(classifyRequest(options).verify, false)
-})
-
-test('adapter caps 1M default contextWindow to 40K (40960) and forces text-only for 1017', async () => {
+test('零代理原生架构：不注册假 Provider（无 INVALID_CATALOG / 未配置 / 40960 压缩错误）', async () => {
+  for (const k of Object.keys(runtimeOverrides)) delete runtimeOverrides[k]
   const events = {}
-  let registered
-  let disposed = false
+  let registeredAdapter = false
+  let registeredCommand
   const fakeLlm = {
-    registerAdapter: ([id], adapter) => {
-      registered = { id, adapter }
-      return () => (disposed = true)
+    registerAdapter: () => {
+      registeredAdapter = true
+      return () => {}
     },
-    listProviders: () => [
-      { id: provider, name: 'DSH Adaptive' },
-      { id: 'luckg', name: 'Internal proxy' },
-    ],
-    listModels: async id =>
-      id === 'luckg'
-        ? [{ id: 'deepseek-v4.1-flash-1017', name: 'DeepSeek Flash', inputModalities: ['text', 'image'] }]
-        : [],
+    listProviders: () => [{ id: 'internal-proxy', name: 'Internal Proxy' }],
+    listModels: async () => [{ id: 'deepseek-v4.1-flash-1017', name: 'DeepSeek 1017' }],
     resolveModelInfo: async (p, m) => ({
       provider: p,
       id: m,
-      name: 'DeepSeek Flash',
-      inputModalities: ['text', 'image'],
-      context: { contextWindow: 1_000_000 },
-      defaultMaxTokens: 128_000,
+      name: 'DeepSeek 1017',
+      context: { contextWindow: 409600 },
+      reasoning: {
+        efforts: [
+          { id: 'off', name: 'Off' },
+          { id: 'high', name: 'High' },
+        ],
+      },
+    }),
+    stream: options => ({
+      async *[Symbol.asyncIterator]() {
+        yield { type: 'text-delta', index: 0, text: `slim:${options.tools === undefined}` }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
     }),
   }
-  const ctx = { llm: fakeLlm, logger: { info() {} }, on: (key, fn) => (events[key] = fn) }
-  apply(ctx)
-  assert.equal(registered.id, provider)
+  const fakeCommands = {
+    register: spec => {
+      registeredCommand = spec
+      return () => {}
+    },
+  }
+  const ctx = {
+    llm: fakeLlm,
+    get: name => (name === 'commands' ? fakeCommands : name === 'llm' ? fakeLlm : undefined),
+    logger: { info() {} },
+    on: (key, fn) => {
+      events[key] = fn
+      return () => delete events[key]
+    },
+  }
 
-  const models = await registered.adapter.listModels()
-  assert.equal(models.length, 1)
-  assert.deepEqual(models[0].inputModalities, ['text'])
+  apply(ctx, {})
+  // Wait microtask for warmAllModels
+  await new Promise(r => setTimeout(r, 10))
 
-  const resolved = await registered.adapter.resolveModel(provider, models[0].id)
-  assert.equal(resolved.context.contextWindow, 40960)
-  assert.equal(resolved.defaultMaxTokens, 10240)
-  assert.deepEqual(resolved.inputModalities, ['text'])
+  // Must NEVER register a synthetic `dsh-adaptive` provider!
+  assert.equal(registeredAdapter, false)
+  assert.equal(modelInfoCache.get(modelCacheKey('internal-proxy', 'deepseek-v4.1-flash-1017')).context.contextWindow, 409600)
+  assert.equal(registeredCommand.name, 'adaptive')
+
+  // Test live `/adaptive temp 0.6` and `/adaptive temp default` slash command
+  const resSet = await registeredCommand.handler({ rawInput: 'temp 0.6' })
+  assert.equal(resSet.kind, 'success')
+  assert.equal(runtimeOverrides.temperature, 0.6)
+
+  const resReset = await registeredCommand.handler({ rawInput: 'reset' })
+  assert.equal(resReset.kind, 'success')
+  assert.equal(runtimeOverrides.temperature, undefined)
 
   events.dispose()
-  assert.equal(disposed, true)
+})
+
+test('原生会话绑定：保持真实 provider/model，闲聊临时切 off 并在回合结束后自动恢复高档位，兼容旧会话迁移', async () => {
+  for (const k of Object.keys(runtimeOverrides)) delete runtimeOverrides[k]
+  adaptiveSessions.clear()
+  modelInfoCache.set(modelCacheKey('internal', '1017'), {
+    provider: 'internal',
+    id: '1017',
+    name: '1017',
+    context: { contextWindow: 409600 },
+    reasoning: {
+      efforts: [
+        { id: 'off', name: 'Off' },
+        { id: 'high', name: 'High' },
+      ],
+    },
+  })
+
+  const listeners = {}
+  // Start with a legacy 0.2/0.3 `dsh-adaptive` route to verify automatic seamless unwrapping!
+  const state = {
+    provider,
+    model: proxyModelId({ provider: 'internal', model: '1017' }),
+    reasoningEffort: 'high',
+  }
+  const history = []
+  const agent = {
+    id: 'sess-1',
+    session: { id: 'sess-1', deriveMessages: () => [...history] },
+    model: {
+      current: () => ({ ...state }),
+      select: next => {
+        state.provider = next.provider
+        state.model = next.model
+        state.reasoningEffort = next.reasoningEffort
+      },
+    },
+  }
+
+  bind({
+    on: (k, fn) => (listeners[k] = fn),
+    get: name => (name === 'agents' ? new Map([['sess-1', agent]]) : undefined),
+  })
+
+  // 1. User sends a simple greeting -> legacy route unwraps to `internal/1017` and effort drops to `off`
+  const chatMsg = { role: 'user', source: { kind: 'user' }, content: text('你好') }
+  listeners['agent/inbox/claimed']({ agent, message: chatMsg })
+  assert.equal(state.provider, 'internal')
+  assert.equal(state.model, '1017')
+  assert.equal(state.reasoningEffort, 'off')
+  assert.equal(adaptiveSessions.has('sess-1'), true)
+
+  // 2. When turn finishes (`idle`), user's baseline `high` is automatically restored in UI!
+  listeners['agent/status']({ agent, status: 'idle' })
+  assert.equal(state.provider, 'internal')
+  assert.equal(state.model, '1017')
+  assert.equal(state.reasoningEffort, 'high')
+
+  // 3. User sends a coding / pelican task -> stays `internal/1017` at `high`!
+  const codeMsg = { role: 'user', source: { kind: 'user' }, content: text('写一个鹈鹕骑自行车 HTML 动画') }
+  listeners['agent/inbox/claimed']({ agent, message: codeMsg })
+  assert.equal(state.provider, 'internal')
+  assert.equal(state.model, '1017')
+  assert.equal(state.reasoningEffort, 'high')
+
+  // 4. `agent/request` leaves temperature undefined by default, and injects it only when configured
+  const defaultReq = await listeners['agent/request']({ agent }, async () => ({ provider: 'internal', model: '1017' }))
+  assert.equal(defaultReq.temperature, undefined)
+
+  runtimeOverrides.temperature = 0.6
+  const customReq = await listeners['agent/request']({ agent }, async () => ({ provider: 'internal', model: '1017' }))
+  assert.equal(customReq.temperature, 0.6)
+  delete runtimeOverrides.temperature
+})
+
+test('llm/stream 拦截：标准模式完全旁路；Adaptive 编码直通 next() 保缓存；闲聊自动走无工具流', async () => {
+  adaptiveSessions.clear()
+  adaptiveSessions.add('adaptive-sess')
+  const cfg = settings({ DSH_ADAPTIVE_METRICS: '0' })
+
+  let nextCalls = 0
+  let slimCalls = 0
+  const next = () => ({
+    async *[Symbol.asyncIterator]() {
+      nextCalls++
+      yield { type: 'text-delta', index: 0, text: 'direct-next' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
+  const fakeLlm = {
+    stream: opts => ({
+      async *[Symbol.asyncIterator]() {
+        slimCalls++
+        assert.equal(opts.tools, undefined)
+        yield { type: 'text-delta', index: 0, text: 'slim-chat' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }),
+  }
+
+  // Standard session -> passes straight to next() even on chat
+  await Array.fromAsync(interceptStream({
+    sessionId: 'standard-sess',
+    provider: 'internal',
+    model: '1017',
+    messages: [{ role: 'user', source: { kind: 'user' }, content: text('你好') }],
+    tools,
+  }, next, cfg, fakeLlm, null, true))
+  assert.equal(nextCalls, 1)
+  assert.equal(slimCalls, 0)
+
+  // Adaptive session coding turn -> passes straight to next() (100% KV cache & replayState intact!)
+  await Array.fromAsync(interceptStream({
+    sessionId: 'adaptive-sess',
+    provider: 'internal',
+    model: '1017',
+    messages: [{ role: 'user', source: { kind: 'user' }, content: text('帮我修改 OrderService.java') }],
+    tools,
+  }, next, cfg, fakeLlm, null, true))
+  assert.equal(nextCalls, 2)
+  assert.equal(slimCalls, 0)
+
+  // Adaptive session simple chat turn -> dispatches slim tool-free request
+  await Array.fromAsync(interceptStream({
+    sessionId: 'adaptive-sess',
+    provider: 'internal',
+    model: '1017',
+    messages: [{ role: 'user', source: { kind: 'user' }, content: text('你好') }],
+    tools,
+  }, next, cfg, fakeLlm, null, true))
+  assert.equal(nextCalls, 2)
+  assert.equal(slimCalls, 1)
 })

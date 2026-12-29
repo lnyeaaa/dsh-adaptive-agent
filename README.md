@@ -1,49 +1,45 @@
-# Adaptive Agent 0.3.0
+# Adaptive Agent 0.4.0
 
-针对 DeepSeek Harness 桌面版 `0.3.0-rc.5` 与内部自部署 `deepseek-v4.1-flash-1017 / 1214`（40K 上下文、无视觉、需 `reasoning_effort` 开启深度推理）深度定制的 Claude Code 风格独立插件。
+针对 DeepSeek Harness 桌面版 `0.3.0-rc.5` 与自部署 `deepseek-v4.1-flash-1017 / 1214` 定制的 **零代理原生拦截 + 仿 Claude Code 工程规范** 插件。
 
-## 核心优化点（相比标准模式与 0.2.x）
+## 0.4.0 核心改进（彻底根除代理 Provider 架构缺陷）
 
-1. **首包与上下文极致瘦身（解决首轮慢、多轮爆 40K 上下文）**
-   - **精简工具集**：剔除标准模式中约 18 个高开销冗余工具（`subagent`、`workflow`、`agent-team`、`web`、`read_image`、重复的 `apply_patch` 等），仅保留 Claude Code 核心 7 工具（`read`、`write`、`edit`、`glob`、`grep`、`pwsh`/`bash`、`todo_write`、`ask_user_question`），每次请求立省数千输入 Token。
-   - **闲聊 / 概念问答真零工具**：`task=chat` 时真正清空 `tools`、剥离 `runtime-context` 与历史重型代码工具记录、切换 `off` 档位并限制 `maxTokens=2048`。
-   - **40K 真实窗口对齐与双层裁剪**：自动将 DSH 默认的 `1,000,000` 虚拟窗口修正为 `40960`（40K），激活 `compaction-basic`（75% 水位自动压缩）+ 紧凑型 `tool-result-pruner`（>4KB 自动留头尾裁中段）+ 请求前 40K 字符预算保护阀。
-   - **100% 保护 Prefix KV Cache**：在同一编码任务的多步工具循环中保持 `system` 与 `tools` 前缀完全稳定，避免每步重新预填充。
+1. **彻底移除假 `dsh-adaptive` Provider，直接使用所选真实模型路由**
+   - **不再出现重复模型分组、不再报 `INVALID_CATALOG`、不再显示“未配置”**：会话全程保持你在界面选择的真实 Provider 与模型，模型选择器无需任何 `selectable: false` 隐藏技巧即可干净显示。
+   - **不再触发 `context compaction failed`**：100% 信任并跟随所选模型自身声明的 `contextWindow`（如 `409600`），不再硬编码 `40960`，也不会触发跨 Provider 切换压缩检查。
+   - **完整保留跨步 `reasoning_content`（`replayState`）**：DSH 的 `LlmRuntime.forAdapter()` 会剥离跨 Adapter 转发时的 `replayState`。移除假代理后，多步工具调用全程归属原生 `pi-ai` 适配器，思维链签名跨步不断裂。
 
-2. **反转推理策略 + 仿 Claude Code 分步自检（解决代码质量退化与“鹈鹕链子飞了”）**
-   - **编码与生成绝不误降级**：所有写代码、改代码、从零生成动画/HTML/SVG（如鹈鹕骑自行车）、修 Bug、架构分析、工具报错恢复，一律保持你所选的高推理档位（或自动启用 `high`/`xhigh`/`max`，**跳过低效的 `low` 档**），并默认注入 `temperature: 0.6`。
-   - **Todo 分步与无视觉几何自检**：内置 `todo_write` 任务清单与无视觉空间坐标锚点约束（要求共享圆心/关节坐标变量并校验运动闭环），不再盲目“一把梭哈”。
-   - **移除静默吞字 Bug**：取消 `0.2.1` 中把模型正文整段丢弃的 `hiddenText` 逻辑，改为首轮尾部轻量源码核对提示。
+2. **第 2 步直接命中 Prefix KV Cache（解决“第 1、2 步不命中，第 3 步才命中”）**
+   - 取消在 Step 1 动态改写用户消息又在 Step 2 撤回的做法；编码与项目任务在多步工具循环中保持 `system + tools + messages` 前缀 **100% 字节级一致**，Step 1 预热后 **Step 2 立即命中服务端 KV Cache**。
+   - 提示词明确约束**并行批量工具调用**（一次请求同时发出多个独立 `glob`/`grep`/`read`），减少串行往返轮次。
 
-## 部署与模型配置建议
+3. **拒绝参数写死：支持 DSH 设置页实时表单 + `/adaptive` 斜杠命令随时调节**
+   - **`temperature` 默认留空**（跟随模型/反代自身默认采样，不再写死 `0.6`）。
+   - **`maxInputChars` 默认 `0`**（默认不做激进字符数裁剪，仅在显式配置时生效）。
+   - **`contextWindow` 与多模态能力**：完全跟随你在 DSH 模型设置里的定义。
 
-1. 插件源码目录：`D:\software\DSH\dsh-adaptive-agent`（已打包 `dsh-adaptive-agent-0.3.0.zip` / `local-dsh-adaptive-agent-0.3.0.tgz`）。
-2. 新建会话时，模式选择 **Adaptive Agent**，模型选择你在 DSH 中配置好的内部模型。
-3. **重要：检查 DSH 模型配置中的 `reasoningEfforts`**  
-   确保你的内部模型在 DSH 模型配置中暴露了 `off` 与 `high`（或 `xhigh`/`max`），以便简单问答能切到 `off`，编码任务能稳定传出 `reasoning_effort`。若内网反代需要 DeepSeek 原生开关协议，可在该模型的 `compat` 中配置：
-   ```yaml
-   contextWindow: 40960
-   reasoningEfforts:
-     off: null
-     high: high
-   compat:
-     thinkingFormat: deepseek # 若反代只认 reasoning_effort 则保持默认 openai
-     requiresReasoningContentOnAssistantMessages: true
-   ```
+## 在线随时改参数（两种方式）
 
-## 可选环境变量
+1. **聊天框直接输入 `/adaptive` 斜杠命令**（实时生效并自动持久化）：
+   - `/adaptive` —— 查看当前所有生效参数
+   - `/adaptive temp 0.6` —— 自定义采样温度为 `0.6`（`/adaptive temp default` 恢复跟随模型默认）
+   - `/adaptive effort auto` 或 `/adaptive effort manual` —— 开启/关闭按任务自动切换推理档位
+   - `/adaptive chat-tools on` 或 `/adaptive chat-tools off` —— 开启/关闭纯闲聊剥离工具加速
+   - `/adaptive max-chars 0` —— 关闭字符裁剪（或填 `>= 2048` 的整数开启）
+   - `/adaptive reset` —— 一键恢复全部默认
+2. **DSH 设置面板**：插件已导出动态 `Config` Schema，可在 DSH 设置中直接可视化修改。
 
-| 环境变量 | 默认值与用途 |
+## 可选环境变量（未在面板/命令覆盖时作为兜底）
+
+| 环境变量 | 默认值与说明 |
 |---|---|
-| `DSH_ADAPTIVE_WINDOW` | 默认 `40960`（40K）。升级 `1214` 若窗口扩大可调大（如 `131072`） |
-| `DSH_ADAPTIVE_TEMPERATURE` | 默认 `0.6`。设为 `off` 则跟随模型默认采样 |
-| `DSH_ADAPTIVE_VISION` | 默认 `0`（针对砍视觉的 `1017` 强制纯文本）。`1214` 若恢复多模态可设 `1` |
-| `DSH_ADAPTIVE_CHARS` | 默认按窗口自动计算单次请求输入字符上限，超出时自动折叠最旧工具输出 |
-| `DSH_ADAPTIVE_METRICS` | 默认 `1`，在 Host 日志输出 `firstChunkMs`、`firstTextMs`、`effort`、`toolCount`、`chars` |
+| `DSH_ADAPTIVE_TEMPERATURE` | 默认不设（跟随模型默认）。可设 `0.6` 等 `0..2` 数值 |
+| `DSH_ADAPTIVE_AUTO_EFFORT` | 默认 `1`（闲聊切 `off`，编码使用所选高档位并自动恢复界面档位）；设 `0` 关闭 |
+| `DSH_ADAPTIVE_STRIP_CHAT_TOOLS` | 默认 `1`（纯闲聊剥离工具定义加速首包）；设 `0` 关闭 |
+| `DSH_ADAPTIVE_CHARS` | 默认 `0`（不裁剪字符）；设正整数时仅在超限时折叠旧工具输出 |
+| `DSH_ADAPTIVE_METRICS` | 默认 `1`，在日志输出耗时与 `cacheHitPct` 缓存命中率 |
 
 ## 开发测试
-
-Node 24 直接运行：
 
 ```powershell
 node --test
