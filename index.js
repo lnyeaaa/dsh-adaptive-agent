@@ -1,61 +1,24 @@
-import { shapeOptions } from './policy.js'
-import { Config, settings } from './settings.js'
+// Import exclusively from `./engine.js` (a fresh module path never cached by v0.1–v0.3)
+// so toggling the plugin in a running DSH process activates cleanly without stale ESM cache errors.
 import {
+  Config,
   adaptiveSessions,
+  effortFor,
   getEffectiveConfig,
   modelCacheKey,
   modelInfoCache,
   provider,
   runtimeOverrides,
   setConfigReader,
-} from './route.js'
+  settings,
+  shapeOptions,
+} from './engine.js'
 
-export { Config }
+export { Config, effortFor }
 export const name = 'adaptive-provider'
 export const inject = ['llm']
 
-const WEAK_EFFORTS = new Set(['off', 'none', 'disabled', 'minimal', 'low'])
 const bypassedRequests = new WeakSet()
-
-export function effortFor(model, policy, fallback) {
-  const efforts = model?.reasoning?.efforts ?? []
-  if (!efforts.length) return fallback
-
-  const byId = id => efforts.find(e => e.id.toLowerCase() === id)
-  const matching = words =>
-    efforts.find(e => words.some(w => `${e.id} ${e.name ?? ''}`.toLowerCase().includes(w)))
-
-  const deep = typeof policy === 'boolean' ? policy : !!policy?.deep
-  const isChat = typeof policy === 'object' && policy?.kind === 'chat'
-
-  if (deep) {
-    if (fallback && !WEAK_EFFORTS.has(String(fallback).toLowerCase()) && efforts.some(e => e.id === fallback)) {
-      return fallback
-    }
-    return (
-      byId('high') ??
-      byId('xhigh') ??
-      byId('max') ??
-      matching(['high', 'max', 'strong']) ??
-      byId('medium') ??
-      efforts.find(e => !WEAK_EFFORTS.has(e.id.toLowerCase())) ??
-      efforts.at(-1)
-    ).id
-  }
-
-  const off = byId('off') ?? byId('none') ?? matching(['off', 'none', 'disable'])
-  if (off) return off.id
-
-  if (isChat) {
-    return (byId('minimal') ?? byId('low') ?? matching(['minimal', 'low']) ?? efforts[0]).id
-  }
-
-  return (
-    byId('medium') ??
-    (fallback && efforts.some(e => e.id === fallback) ? { id: fallback } : undefined) ??
-    efforts.at(-1)
-  ).id
-}
 
 async function* observeAndForward(sourceStream, options, policy, cfg, log) {
   const started = performance.now()
@@ -95,14 +58,6 @@ async function* observeAndForward(sourceStream, options, policy, cfg, log) {
   }
 }
 
-/**
- * Intercept a streaming call on `LlmRuntime`:
- * - Standard Mode sessions (not in `adaptiveSessions`) pass straight through `next()` untouched.
- * - Adaptive coding/project turns with `modified === false` ALSO pass straight through `next()`
- *   on the original prepared call — preserving 100% of `replayState` (`reasoning_content`) and
- *   hitting Prefix KV Cache starting on Step 2!
- * - Fast Q&A turns (`chat` with `stripChatTools`) dispatch a lean tool-free request via `llm.stream`.
- */
 export function interceptStream(options, next, cfg, llm, log, requireTrackedSession = false) {
   if (bypassedRequests.has(options)) return next()
   if (options.purpose !== undefined) return next()
@@ -117,8 +72,6 @@ export function interceptStream(options, next, cfg, llm, log, requireTrackedSess
     return observeAndForward(next(), options, policy, cfg, log)
   }
 
-  // Re-dispatch modified request (e.g. tool-free fast chat) through `llm.stream`
-  // with bypass flag so we do not recurse and we keep the real provider adapter.
   const slimRequest = { ...forwarded }
   bypassedRequests.add(slimRequest)
   return observeAndForward(llm.stream(slimRequest), slimRequest, policy, cfg, log)

@@ -1,24 +1,16 @@
-import { classifyRequest } from './policy.js'
-import { effortFor } from './index.js'
+// Import exclusively from `./engine.js` so hot-reloading over v0.2/v0.3 inside a
+// running DSH process never collides with Node's stale ESM cache of `./route.js`.
 import {
   adaptiveSessions,
+  classifyRequest,
+  effortFor,
   getEffectiveConfig,
   modelCacheKey,
   modelInfoCache,
   provider,
   selectedRoute,
-} from './route.js'
+} from './engine.js'
 
-/**
- * Preset-scoped binding for Adaptive Agent (v0.4.0):
- * - Keeps the user's REAL selected provider & model on `agent.model` (never switches
- *   to a synthetic `dsh-adaptive` provider, eliminating INVALID_CATALOG, "未配置",
- *   model-switch compaction errors, and replayState/reasoning_content loss!).
- * - Adjusts `reasoningEffort` synchronously on the real model before Step 1 (and
- *   escalates on tool failure), then restores the user's chosen baseline effort
- *   when the turn returns to `idle`.
- * - Applies optional user-configured `temperature` via `agent/request` only when set.
- */
 export function apply(ctx) {
   const agentStates = new WeakMap()
 
@@ -70,7 +62,6 @@ export function apply(ctx) {
       st.autoAppliedEffort = undefined
       return
     }
-    // If user manually changed effort in the UI picker while idle, adopt their new choice!
     if (st.autoAppliedEffort === undefined || current.reasoningEffort !== st.autoAppliedEffort) {
       st.baselineEffort = current.reasoningEffort
       st.autoAppliedEffort = undefined
@@ -82,15 +73,12 @@ export function apply(ctx) {
     return extraMessages.length ? [...history, ...extraMessages] : history
   }
 
-  // 0. Pre-warm model metadata as soon as a message enters the queue
   ctx.on('agent/inbox/inserted', ({ agent }) => {
     trackSession(agent)
     const current = unwrapLegacySelection(agent, agent?.model?.current?.())
     void warmModel(current)
   })
 
-  // 1. Synchronously select optimal `reasoningEffort` on the REAL model right before
-  //    `ReactLoopAgent.preStep()` captures `const selection = this.model.current()`!
   ctx.on('agent/inbox/claimed', ({ agent, message }) => {
     trackSession(agent)
     const rawCurrent = agent?.model?.current?.()
@@ -121,7 +109,6 @@ export function apply(ctx) {
     }
   })
 
-  // 2. Ensure session is tracked & legacy routes unwrapped even on resumed / steered steps
   ctx.on('agent/pre-step', async ({ agent, modelSelection }, next) => {
     trackSession(agent)
     const current = unwrapLegacySelection(agent, modelSelection ?? agent?.model?.current?.())
@@ -129,7 +116,6 @@ export function apply(ctx) {
     return next()
   })
 
-  // 3. Apply optional user-configured `temperature` (ONLY when explicitly configured!)
   ctx.on('agent/request', async ({ agent }, next) => {
     trackSession(agent)
     const proposed = await next()
@@ -140,7 +126,6 @@ export function apply(ctx) {
     return { ...proposed, temperature: cfg.temperature }
   })
 
-  // 4. Escalate reasoning effort before the next step if a tool/build step failed while at `off`
   ctx.on('session/event', (session, event) => {
     if (event?.type !== 'step/end') return
     const agents = ctx.get?.('agents')
@@ -166,7 +151,6 @@ export function apply(ctx) {
     }
   })
 
-  // 5. Restore user's baseline reasoning effort in the UI as soon as the turn finishes
   ctx.on('agent/status', ({ agent, status }) => {
     if (status !== 'idle') return
     const st = agentStates.get(agent)
