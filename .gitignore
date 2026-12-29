@@ -1,6 +1,6 @@
 *.zip
 *.tgz
-!dsh-adaptive-agent-0.4.2.zip
-!local-dsh-adaptive-agent-0.4.2.tgz
+!dsh-adaptive-agent-0.4.3.zip
+!local-dsh-adaptive-agent-0.4.3.tgz
 node_modules/
 .env

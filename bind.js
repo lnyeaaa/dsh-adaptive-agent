@@ -1,5 +1,3 @@
-// Import exclusively from `./core.js` so hot-reloading inside a running DSH process
-// never collides with Node's stale ESM cache of older modules.
 import {
   adaptiveSessions,
   classifyRequest,
@@ -9,7 +7,7 @@ import {
   modelInfoCache,
   provider,
   selectedRoute,
-} from './core.js'
+} from './runtime.js'
 
 export function apply(ctx) {
   const agentStates = new WeakMap()

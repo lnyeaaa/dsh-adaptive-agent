@@ -8,4 +8,4 @@ export {
   runtimeOverrides,
   selectedRoute,
   setConfigReader,
-} from './core.js'
+} from './runtime.js'

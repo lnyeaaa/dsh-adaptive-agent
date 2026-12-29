@@ -1,1 +1,1 @@
-export { Config, settings } from './core.js'
+export { Config, settings } from './runtime.js'

@@ -1,1 +1,1 @@
-export { buildRequest, classifyRequest, shapeOptions } from './core.js'
+export { buildRequest, classifyRequest, shapeOptions } from './runtime.js'

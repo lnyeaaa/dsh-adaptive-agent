@@ -1,5 +1,5 @@
-// Import exclusively from `./core.js` so hot-toggling the plugin in a running DSH
-// process always loads the latest v0.4.2 module cleanly without stale ESM cache collisions.
+// Import exclusively from `./runtime.js` so hot-toggling the plugin in a running DSH
+// process always loads v0.4.3 fresh without stale ESM cache collisions.
 import {
   Config,
   adaptiveSessions,
@@ -12,7 +12,7 @@ import {
   setConfigReader,
   settings,
   shapeOptions,
-} from './core.js'
+} from './runtime.js'
 
 export { Config, effortFor }
 export const name = 'adaptive-provider'
@@ -98,13 +98,12 @@ async function warmAllModels(llm) {
 
 function formatStatus(cfg) {
   return [
-    '当前 Adaptive Agent (v0.4.2) 实时配置：',
+    '当前 Adaptive Agent (v0.4.3) 实时配置：',
     `- temperature（采样温度）: ${cfg.temperature === undefined ? '跟随所选模型默认（未写死）' : cfg.temperature}`,
     `- codingEffort（编码目标档位）: ${cfg.codingEffort ?? '自动（保持你选的高档位或 high）'}`,
     `- contextWindow（上下文窗口）: 跟随所选模型自身声明（如 409600，不硬限）`,
     `- autoReasoningEffort（闲聊自动切 off）: ${cfg.autoReasoningEffort ? '开启' : '关闭（固定使用界面所选档位）'}`,
     `- stripChatTools（闲聊剥离工具加速）: ${cfg.stripChatTools ? '开启' : '关闭'}`,
-    `- guardSkipVerify（拦截无头浏览器截图与 CUA 死循环）: ${cfg.guardSkipVerify ? '开启' : '关闭'}`,
     `- maxChars（字符数强制裁剪）: ${cfg.maxChars > 0 ? cfg.maxChars : '关闭（0，不主动截断）'}`,
     '',
     '可用命令：',
@@ -139,7 +138,6 @@ async function handleAdaptiveCommand(ctx, rawInput) {
       codingEffort: null,
       autoReasoningEffort: true,
       stripChatTools: true,
-      guardSkipVerify: true,
       maxInputChars: 0,
       chatMaxTokens: 0,
     })
