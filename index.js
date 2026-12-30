@@ -1,21 +1,19 @@
-// Import exclusively from `./runtime.js` so hot-toggling the plugin in a running DSH
-// process always loads v0.4.3 fresh without stale ESM cache collisions.
 import {
   Config,
-  adaptiveSessions,
   effortFor,
   getEffectiveConfig,
+  isLegacyProxyProvider,
   modelCacheKey,
   modelInfoCache,
-  provider,
   runtimeOverrides,
   setConfigReader,
   settings,
   shapeOptions,
-} from './runtime.js'
+  trackedSessions,
+} from './artisan.js'
 
 export { Config, effortFor }
-export const name = 'adaptive-provider'
+export const name = 'artisan-provider'
 export const inject = ['llm']
 
 const bypassedRequests = new WeakSet()
@@ -63,8 +61,8 @@ export function interceptStream(options, next, cfg, llm, log, requireTrackedSess
   if (bypassedRequests.has(options)) return next()
   if (options.purpose !== undefined) return next()
   if (requireTrackedSession) {
-    if (!options.sessionId || !adaptiveSessions.has(options.sessionId)) return next()
-  } else if (options.sessionId !== undefined && !adaptiveSessions.has(options.sessionId)) {
+    if (!options.sessionId || !trackedSessions.has(options.sessionId)) return next()
+  } else if (options.sessionId !== undefined && !trackedSessions.has(options.sessionId)) {
     return next()
   }
 
@@ -82,7 +80,7 @@ async function warmAllModels(llm) {
   try {
     const providers = llm.listProviders?.() ?? []
     await Promise.all(providers.map(async p => {
-      if (p.id === provider) return
+      if (isLegacyProxyProvider(p.id)) return
       try {
         const models = await llm.listModels(p.id)
         await Promise.all(models.map(async m => {
@@ -98,7 +96,7 @@ async function warmAllModels(llm) {
 
 function formatStatus(cfg) {
   return [
-    '当前 Adaptive Agent (v0.4.3) 实时配置：',
+    '当前 Artisan (v0.5.0) 实时配置：',
     `- temperature（采样温度）: ${cfg.temperature === undefined ? '跟随所选模型默认（未写死）' : cfg.temperature}`,
     `- codingEffort（编码目标档位）: ${cfg.codingEffort ?? '自动（保持你选的高档位或 high）'}`,
     `- contextWindow（上下文窗口）: 跟随所选模型自身声明（如 409600，不硬限）`,
@@ -106,14 +104,14 @@ function formatStatus(cfg) {
     `- stripChatTools（闲聊剥离工具加速）: ${cfg.stripChatTools ? '开启' : '关闭'}`,
     `- maxChars（字符数强制裁剪）: ${cfg.maxChars > 0 ? cfg.maxChars : '关闭（0，不主动截断）'}`,
     '',
-    '可用命令：',
-    '  /adaptive                                      查看当前配置',
-    '  /adaptive temp <0..2|default>                  设置采样温度（如 /adaptive temp 0.6 或 default）',
-    '  /adaptive coding-effort <auto|low|medium|high> 限制编码推理强度（防高档位思考过久）',
-    '  /adaptive effort <auto|manual>                 开启或关闭闲聊自动降档',
-    '  /adaptive chat-tools <on|off>                  开启或关闭纯闲聊剥离工具',
-    '  /adaptive max-chars <0|整数>                   设置字符裁剪阈值（0 为关闭）',
-    '  /adaptive reset                                恢复全部默认（跟随模型）',
+    '可用命令（/artisan）：',
+    '  /artisan                                      查看当前配置',
+    '  /artisan temp <0..2|default>                  设置采样温度（如 /artisan temp 0.6 或 default）',
+    '  /artisan coding-effort <auto|low|medium|high> 调整编码推理档位',
+    '  /artisan effort <auto|manual>                 开启或关闭闲聊自动降档',
+    '  /artisan chat-tools <on|off>                  开启或关闭纯闲聊剥离工具',
+    '  /artisan max-chars <0|整数>                   设置字符裁剪阈值（0 为关闭）',
+    '  /artisan reset                                恢复全部默认（跟随模型）',
   ].join('\n')
 }
 
@@ -121,11 +119,11 @@ async function persistIfPossible(ctx, patch) {
   const settingsSvc = ctx.get?.('settings')
   if (!settingsSvc?.update) return
   try {
-    await settingsSvc.update('adaptive-provider', patch)
+    await settingsSvc.update('artisan-provider', patch)
   } catch { /* live in-memory override still applies immediately */ }
 }
 
-async function handleAdaptiveCommand(ctx, rawInput) {
+async function handleArtisanCommand(ctx, rawInput) {
   const tokens = rawInput.trim().split(/\s+/).filter(Boolean)
   if (tokens.length === 0) {
     return { kind: 'success', text: formatStatus(getEffectiveConfig()) }
@@ -151,7 +149,7 @@ async function handleAdaptiveCommand(ctx, rawInput) {
     }
     const val = Number(arg)
     if (!Number.isFinite(val) || val < 0 || val > 2) {
-      return { kind: 'error', text: '温度范围应为 0 ~ 2，或输入 `/adaptive temp default` 跟随模型默认。' }
+      return { kind: 'error', text: '温度范围应为 0 ~ 2，或输入 `/artisan temp default` 跟随模型默认。' }
     }
     runtimeOverrides.temperature = val
     await persistIfPossible(ctx, { temperature: val })
@@ -164,7 +162,7 @@ async function handleAdaptiveCommand(ctx, rawInput) {
       return { kind: 'success', text: '已将编码档位恢复为自动跟随所选高档位。\n\n' + formatStatus(getEffectiveConfig()) }
     }
     if (!['low', 'medium', 'high', 'xhigh', 'max'].includes(arg)) {
-      return { kind: 'error', text: '用法：`/adaptive coding-effort <auto|low|medium|high|xhigh|max>`' }
+      return { kind: 'error', text: '用法：`/artisan coding-effort <auto|low|medium|high|xhigh|max>`' }
     }
     runtimeOverrides.codingEffort = arg
     await persistIfPossible(ctx, { codingEffort: arg })
@@ -172,7 +170,7 @@ async function handleAdaptiveCommand(ctx, rawInput) {
   }
   if (sub === 'effort') {
     if (!['auto', 'on', 'manual', 'off'].includes(arg ?? '')) {
-      return { kind: 'error', text: '用法：`/adaptive effort auto` 或 `/adaptive effort manual`' }
+      return { kind: 'error', text: '用法：`/artisan effort auto` 或 `/artisan effort manual`' }
     }
     const enabled = arg === 'auto' || arg === 'on'
     runtimeOverrides.autoReasoningEffort = enabled
@@ -181,7 +179,7 @@ async function handleAdaptiveCommand(ctx, rawInput) {
   }
   if (sub === 'chat-tools' || sub === 'chattools') {
     if (!['on', 'off'].includes(arg ?? '')) {
-      return { kind: 'error', text: '用法：`/adaptive chat-tools on` 或 `/adaptive chat-tools off`' }
+      return { kind: 'error', text: '用法：`/artisan chat-tools on` 或 `/artisan chat-tools off`' }
     }
     const enabled = arg === 'on'
     runtimeOverrides.stripChatTools = enabled
@@ -191,7 +189,7 @@ async function handleAdaptiveCommand(ctx, rawInput) {
   if (sub === 'max-chars' || sub === 'maxchars') {
     const val = Number(arg)
     if (!Number.isSafeInteger(val) || (val !== 0 && val < 2048)) {
-      return { kind: 'error', text: '用法：`/adaptive max-chars 0`（关闭裁剪）或 `>= 2048` 的整数。' }
+      return { kind: 'error', text: '用法：`/artisan max-chars 0`（关闭裁剪）或 `>= 2048` 的整数。' }
     }
     runtimeOverrides.maxChars = val
     await persistIfPossible(ctx, { maxInputChars: val })
@@ -202,7 +200,7 @@ async function handleAdaptiveCommand(ctx, rawInput) {
 
 export function apply(ctx, pluginConfig = {}) {
   setConfigReader(() => settings(process.env, pluginConfig, runtimeOverrides))
-  const log = line => ctx.logger?.info?.('adaptive ' + line)
+  const log = line => ctx.logger?.info?.('artisan ' + line)
 
   void warmAllModels(ctx.llm)
   const offAdapters = ctx.on('llm/adapters-updated', () => {
@@ -213,25 +211,32 @@ export function apply(ctx, pluginConfig = {}) {
     return interceptStream(options, next, getEffectiveConfig(), ctx.llm, log, true)
   })
 
-  let offCommand
-  const registerCmd = commandsSvc => {
-    offCommand?.()
-    offCommand = commandsSvc.register({
-      name: 'adaptive',
-      description: '查看或实时修改 Adaptive Agent 参数（温度、编码档位、自动降档、闲聊剥离、字符裁剪）',
-      input: { hint: '[temp 0.6|default] [coding-effort medium|high|auto] [effort auto|manual]' },
-      handler: invocation => handleAdaptiveCommand(ctx, invocation.rawInput ?? ''),
-    })
+  const commandDisposers = []
+  const clearCommands = () => {
+    while (commandDisposers.length) commandDisposers.pop()?.()
+  }
+  const registerCmds = commandsSvc => {
+    clearCommands()
+    for (const cmdName of ['artisan']) {
+      try {
+        commandDisposers.push(commandsSvc.register({
+          name: cmdName,
+          description: '查看或实时修改 Artisan 参数（温度、编码档位、自动降档、闲聊剥离、字符裁剪）',
+          input: { hint: '[temp 0.6|default] [coding-effort medium|high|auto] [effort auto|manual]' },
+          handler: invocation => handleArtisanCommand(ctx, invocation.rawInput ?? ''),
+        }))
+      } catch { /* ignore if alias conflicts */ }
+    }
   }
   if (ctx.get?.('commands')) {
-    registerCmd(ctx.get('commands'))
+    registerCmds(ctx.get('commands'))
   } else if (ctx.inject) {
-    ctx.inject(['commands'], innerCtx => registerCmd(innerCtx.commands))
+    ctx.inject(['commands'], innerCtx => registerCmds(innerCtx.commands))
   }
 
   ctx.on('dispose', () => {
     offAdapters?.()
     offStream?.()
-    offCommand?.()
+    clearCommands()
   })
 }

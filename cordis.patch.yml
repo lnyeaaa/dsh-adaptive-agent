@@ -1,16 +1,16 @@
 - insert:
-    - id: adaptive-provider
-      name: '@local/dsh-adaptive-agent'
-    - id: preset-adaptive
+    - id: artisan-provider
+      name: '@local/dsh-artisan'
+    - id: preset-artisan
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: adaptive
-        name: Adaptive Agent
-        description: 仿 Claude Code 工程规范 + 原生无损缓存与动态推理（完全跟随所选模型配置）
-        order: 6
+        id: artisan
+        name: Artisan
+        description: 精工编码模式（仿 Claude Code 规范 + 99% 无损 KV 缓存 + 动态推理）
+        order: 2
         plugins:
-          - id: adaptive-bind
-            name: '@local/dsh-adaptive-agent/bind'
+          - id: artisan-bind
+            name: '@local/dsh-artisan/bind'
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:

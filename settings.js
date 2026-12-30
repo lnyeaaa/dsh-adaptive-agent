@@ -1,1 +1,1 @@
-export { Config, settings } from './runtime.js'
+export { Config, settings } from './artisan.js'

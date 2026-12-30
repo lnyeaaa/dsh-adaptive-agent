@@ -1,13 +1,13 @@
 import {
-  adaptiveSessions,
   classifyRequest,
   effortFor,
   getEffectiveConfig,
+  isLegacyProxyProvider,
   modelCacheKey,
   modelInfoCache,
-  provider,
   selectedRoute,
-} from './runtime.js'
+  trackedSessions,
+} from './artisan.js'
 
 export function apply(ctx) {
   const agentStates = new WeakMap()
@@ -23,12 +23,12 @@ export function apply(ctx) {
 
   function trackSession(agent) {
     const sid = agent?.session?.id ?? agent?.id
-    if (sid) adaptiveSessions.add(sid)
+    if (sid) trackedSessions.add(sid)
   }
 
   function unwrapLegacySelection(agent, selection) {
     if (!selection) return undefined
-    if (selection.provider !== provider) return selection
+    if (!isLegacyProxyProvider(selection.provider)) return selection
     const orig = selectedRoute(selection.model)
     if (!orig) return selection
     const restored = {
@@ -41,7 +41,7 @@ export function apply(ctx) {
   }
 
   async function warmModel(selection) {
-    if (!selection || selection.provider === provider) return
+    if (!selection || isLegacyProxyProvider(selection.provider)) return
     const key = modelCacheKey(selection.provider, selection.model)
     if (modelInfoCache.has(key)) return
     const llm = ctx.get?.('llm') ?? ctx.llm
@@ -80,7 +80,7 @@ export function apply(ctx) {
   ctx.on('agent/inbox/claimed', ({ agent, message }) => {
     trackSession(agent)
     const rawCurrent = agent?.model?.current?.()
-    if (!rawCurrent) throw Error('Adaptive Agent 需要先选择一个可用模型。')
+    if (!rawCurrent) throw Error('Artisan 需要先选择一个可用模型。')
     const current = unwrapLegacySelection(agent, rawCurrent)
     const st = stateFor(agent)
     syncBaseline(st, current)
@@ -133,7 +133,7 @@ export function apply(ctx) {
     if (event?.type !== 'step/end') return
     const agents = ctx.get?.('agents')
     const agent = agents?.get?.(session.id)
-    if (!agent || !adaptiveSessions.has(session.id)) return
+    if (!agent || !trackedSessions.has(session.id)) return
     const cfg = getEffectiveConfig()
     if (!cfg.autoReasoningEffort) return
     const current = agent.model?.current?.()

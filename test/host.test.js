@@ -102,9 +102,10 @@ test('零代理原生架构：不注册假 Provider（无 INVALID_CATALOG / 未�
       },
     }),
   }
+  const registeredCommands = []
   const fakeCommands = {
     register: spec => {
-      registeredCommand = spec
+      registeredCommands.push(spec)
       return () => {}
     },
   }
@@ -119,20 +120,19 @@ test('零代理原生架构：不注册假 Provider（无 INVALID_CATALOG / 未�
   }
 
   apply(ctx, {})
-  // Wait microtask for warmAllModels
   await new Promise(r => setTimeout(r, 10))
 
-  // Must NEVER register a synthetic `dsh-adaptive` provider!
+  // Must NEVER register a synthetic proxy provider!
   assert.equal(registeredAdapter, false)
   assert.equal(modelInfoCache.get(modelCacheKey('internal-proxy', 'deepseek-v4.1-flash-1017')).context.contextWindow, 409600)
-  assert.equal(registeredCommand.name, 'adaptive')
+  assert.deepEqual(registeredCommands.map(c => c.name), ['artisan'])
 
-  // Test live `/adaptive temp 0.6` and `/adaptive temp default` slash command
-  const resSet = await registeredCommand.handler({ rawInput: 'temp 0.6' })
+  // Test live `/artisan temp 0.6` and `/artisan reset` slash commands
+  const resSet = await registeredCommands[0].handler({ rawInput: 'temp 0.6' })
   assert.equal(resSet.kind, 'success')
   assert.equal(runtimeOverrides.temperature, 0.6)
 
-  const resReset = await registeredCommand.handler({ rawInput: 'reset' })
+  const resReset = await registeredCommands[0].handler({ rawInput: 'reset' })
   assert.equal(resReset.kind, 'success')
   assert.equal(runtimeOverrides.temperature, undefined)
 
@@ -212,10 +212,10 @@ test('原生会话绑定：保持真实 provider/model，闲聊临时切 off 并
   delete runtimeOverrides.temperature
 })
 
-test('llm/stream 拦截：标准模式完全旁路；Adaptive 编码直通 next() 保缓存；闲聊自动走无工具流', async () => {
+test('llm/stream 拦截：标准模式完全旁路；Artisan 编码直通 next() 保缓存；闲聊自动走无工具流', async () => {
   adaptiveSessions.clear()
-  adaptiveSessions.add('adaptive-sess')
-  const cfg = settings({ DSH_ADAPTIVE_METRICS: '0' })
+  adaptiveSessions.add('artisan-sess')
+  const cfg = settings({ DSH_ARTISAN_METRICS: '0' })
 
   let nextCalls = 0
   let slimCalls = 0
@@ -248,9 +248,9 @@ test('llm/stream 拦截：标准模式完全旁路；Adaptive 编码直通 next(
   assert.equal(nextCalls, 1)
   assert.equal(slimCalls, 0)
 
-  // Adaptive session coding turn -> passes straight to next() (100% KV cache & replayState intact!)
+  // Artisan session coding turn -> passes straight to next() (100% KV cache & replayState intact!)
   await Array.fromAsync(interceptStream({
-    sessionId: 'adaptive-sess',
+    sessionId: 'artisan-sess',
     provider: 'internal',
     model: '1017',
     messages: [{ role: 'user', source: { kind: 'user' }, content: text('帮我修改 OrderService.java') }],
@@ -259,9 +259,9 @@ test('llm/stream 拦截：标准模式完全旁路；Adaptive 编码直通 next(
   assert.equal(nextCalls, 2)
   assert.equal(slimCalls, 0)
 
-  // Adaptive session simple chat turn -> dispatches slim tool-free request
+  // Artisan session simple chat turn -> dispatches slim tool-free request
   await Array.fromAsync(interceptStream({
-    sessionId: 'adaptive-sess',
+    sessionId: 'artisan-sess',
     provider: 'internal',
     model: '1017',
     messages: [{ role: 'user', source: { kind: 'user' }, content: text('你好') }],

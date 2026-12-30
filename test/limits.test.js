@@ -27,11 +27,11 @@ test('默认不写死任何模型参数（不硬限 40960 窗口、不强制 0.6
   assert.equal(untouched.forwarded.messages[2].content[0].text.length, bigTool.length)
 })
 
-test('当用户显式设置 maxChars / temperature 时按用户配置生效', () => {
+test('当用户显式设置 DSH_ARTISAN_* 参数时按用户配置生效', () => {
   const custom = settings({
-    DSH_ADAPTIVE_TEMPERATURE: '0.6',
-    DSH_ADAPTIVE_CHARS: '2400',
-    DSH_ADAPTIVE_AUTO_EFFORT: '0',
+    DSH_ARTISAN_TEMPERATURE: '0.6',
+    DSH_ARTISAN_CHARS: '2400',
+    DSH_ARTISAN_AUTO_EFFORT: '0',
   })
   assert.equal(custom.temperature, 0.6)
   assert.equal(custom.maxChars, 2400)
